@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Smart Waste Management Dashboard</title>
+
+  <!-- Leaflet CSS -->
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="style.css" />
+
+  <!-- Libraries: mqtt.js, Leaflet, Chart.js (No build step required) -->
+  <script src="https://unpkg.com/mqtt@5.5.0/dist/mqtt.min.js"></script>
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-icon">♻️</span>
+      <div>
+        <h1>Smart Waste Management</h1>
+        <p class="subtitle">Real-Time IoT Bin Level &amp; Fleet Telemetry</p>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="broker-box">
+        <label for="wsUrlInput">MQTT WS:</label>
+        <input
+          id="wsUrlInput"
+          type="text"
+          value="ws://localhost:9001"
+          aria-label="MQTT WebSocket URL"
+        />
+        <button id="connectBtn" class="btn btn-primary">Connect</button>
+      </div>
+
+      <span id="connBadge" class="badge badge-offline">Disconnected</span>
+
+      <button id="demoBtn" class="btn btn-secondary" title="Simulate bins without an MQTT broker">
+        Demo Mode: OFF
+      </button>
+
+      <button id="soundBtn" class="btn btn-icon" title="Toggle alert sound">
+        🔔
+      </button>
+
+      <button id="themeBtn" class="btn btn-icon" title="Toggle Dark/Light theme">
+        ☀️
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Summary KPI Cards -->
+    <section class="stats-grid" aria-label="Summary statistics">
+      <div class="stat-card">
+        <span class="stat-label">Total Monitored Bins</span>
+        <strong id="statTotal" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card stat-danger">
+        <span class="stat-label">Bins Full (&gt;80%)</span>
+        <strong id="statFull" class="stat-value">0</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Average Fill Level</span>
+        <strong id="statAvg" class="stat-value">0%</strong>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Next Estimated Full</span>
+        <strong id="statNextFull" class="stat-value">--</strong>
+      </div>
+    </section>
+
+    <!-- Map + Chart + Alerts Row -->
+    <section class="analytics-grid">
+      <div class="panel map-panel">
+        <div class="panel-header">
+          <h2>Bin Locations Map</h2>
+          <div class="legend">
+            <span class="dot green"></span> &lt;50%
+            <span class="dot yellow"></span> 50–80%
+            <span class="dot red"></span> &gt;80%
+          </div>
+        </div>
+        <div id="map"></div>
+      </div>
+
+      <div class="panel chart-panel">
+        <div class="panel-header">
+          <h2>Fill Level History</h2>
+          <select id="chartBinFilter" aria-label="Select bin for chart">
+            <option value="ALL">All Bins</option>
+          </select>
+        </div>
+        <div class="chart-wrapper">
+          <canvas id="historyChart"></canvas>
+        </div>
+      </div>
+
+      <div class="panel alerts-panel">
+        <div class="panel-header">
+          <h2>Alert Feed</h2>
+          <button id="clearAlertsBtn" class="btn btn-sm">Clear</button>
+        </div>
+        <ul id="alertList" class="alert-list">
+          <li class="alert-empty">No active alerts.</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Bin Cards Grid -->
+    <section class="bins-section">
+      <div class="section-header">
+        <h2>Bin Telemetry Cards</h2>
+        <span id="lastGlobalUpdate" class="muted">Waiting for data...</span>
+      </div>
+      <div id="binsGrid" class="bins-grid"></div>
+    </section>
+  </main>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
