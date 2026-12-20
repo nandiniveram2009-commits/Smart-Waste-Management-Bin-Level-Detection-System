@@ -120,6 +120,7 @@
   }
 
   function updateChart() {
+    if (!chart) return;
     const filter = chartBinFilter.value;
     const labelsSet = new Set();
     const selectedBins = [];
@@ -388,6 +389,7 @@
   }
 
   function renderMap() {
+    if (!map) return;
     bins.forEach((entry, binId) => {
       const level = Number(entry.data.level ?? 0);
       const color = getLevelColor(level);
@@ -460,6 +462,10 @@
   }
 
   function connectMqtt(url) {
+    if (typeof mqtt === "undefined") {
+      startDemoMode();
+      return;
+    }
     if (mqttClient) {
       mqttClient.end(true);
       mqttClient = null;
@@ -572,10 +578,74 @@
     demoActive = false;
     clearInterval(demoInterval);
     demoInterval = null;
+   }
+    demoActive = true;
+    demoBtn.classList.add("active");
+    demoBtn.textContent = "Demo Mode: ON";
+    setConnBadge("demo", "Demo Mode");
+    tickDemo();
+    demoInterval = setInterval(tickDemo, 2500);
+  }
+
+  function stopDemoMode() {
+    if (!demoActive) return;
+    demoActive = false;
+    clearInterval(demoInterval);
+    demoInterval = null;
     demoBtn.classList.remove("active");
     demoBtn.textContent = "Demo Mode: OFF";
   }
 
-  // -------------------------------------
-      
-                
+  // --------------------------------------------------------------------------
+  // Event Listeners & Boot
+  // --------------------------------------------------------------------------
+  connectBtn.addEventListener("click", () => {
+    stopDemoMode();
+    connectMqtt(wsUrlInput.value.trim());
+  });
+
+  demoBtn.addEventListener("click", () => {
+    if (demoActive) {
+      stopDemoMode();
+      setConnBadge("offline", "Disconnected");
+    } else {
+      startDemoMode();
+    }
+  });
+
+  soundBtn.addEventListener("click", () => {
+    soundEnabled = !soundEnabled;
+    soundBtn.textContent = soundEnabled ? "🔔" : "🔕";
+  });
+
+  themeBtn.addEventListener("click", () => {
+    const html = document.documentElement;
+    const isDark = html.getAttribute("data-theme") === "dark";
+    html.setAttribute("data-theme", isDark ? "light" : "dark");
+    themeBtn.textContent = isDark ? "🌙" : "☀️";
+  });
+
+  clearAlertsBtn.addEventListener("click", () => {
+    alertList.innerHTML = '<li class="alert-empty">No active alerts.</li>';
+  });
+
+  chartBinFilter.addEventListener("change", updateChart);
+
+  try { initMap(); } catch (e) { console.error("Map library failed to load", e); }
+  try { initChart(); } catch (e) { console.error("Chart library failed to load", e); }
+
+  // On https pages (GitHub Pages) browsers block ws:// brokers, so start in Demo Mode
+  if (location.protocol === "https:" && wsUrlInput.value.startsWith("ws://")) {
+    startDemoMode();
+  } else {
+    connectMqtt(wsUrlInput.value.trim());
+  }
+
+  // Auto-enable Demo Mode if broker cannot be reached within 3.5s
+  setTimeout(() => {
+    if ((!mqttClient || !mqttClient.connected) && bins.size === 0 && !demoActive) {
+      startDemoMode();
+    }
+  }, 3500);
+})();
+
