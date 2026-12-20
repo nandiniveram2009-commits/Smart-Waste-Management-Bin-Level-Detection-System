@@ -38,3 +38,9 @@ flowchart LR
 
     NR --> ALERTS["Email / SMS Webhook"]
     ANA --> ROUTE["Route Optimizer (Google Maps)"]
+
+    ## Authors
+
+* **GitHub:** [nandiniverma2009](https://github.com)
+* **LinkedIn:** [NandiniVerma](https://linkedin.com)
+
