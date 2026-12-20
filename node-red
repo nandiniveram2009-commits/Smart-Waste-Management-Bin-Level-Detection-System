@@ -1,0 +1,17 @@
+# Node-RED Setup & Flow Guide
+
+This directory contains `flows.json`, an importable Node-RED flow for monitoring smart waste bins, rendering a live operator dashboard, and dispatching Email + SMS webhook alerts.
+
+## Required Palette Nodes
+
+If using a fresh Node-RED installation, install the following nodes via **Menu (☰) → Manage palette → Install**:
+
+1. **`node-red-dashboard`** (provides `ui_gauge`, `ui_chart`, `ui_text`, `ui_switch`)
+2. **`node-red-contrib-web-worldmap`** (provides `ui_worldmap` and map markers)
+3. **`node-red-node-email`** (provides the `e-mail` alert node)
+
+Or install via CLI inside the Node-RED container:
+
+```bash
+docker exec -it smartbin-nodered npm install node-red-dashboard node-red-contrib-web-worldmap node-red-node-email
+docker restart smartbin-nodered
