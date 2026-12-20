@@ -1,4 +1,13 @@
 /* global mqtt, L, Chart */
+// Debug helper: badge shows "Starting..." once this file loads, and shows any error text
+(function () {
+  var badge = document.getElementById("connBadge");
+  if (badge) badge.textContent = "Starting...";
+  window.addEventListener("error", function (e) {
+    var b = document.getElementById("connBadge");
+    if (b) { b.className = "badge badge-offline"; b.textContent = "JS error: " + e.message; }
+  });
+})();
 (() => {
   "use strict";
 
@@ -578,20 +587,6 @@
     demoActive = false;
     clearInterval(demoInterval);
     demoInterval = null;
-   }
-    demoActive = true;
-    demoBtn.classList.add("active");
-    demoBtn.textContent = "Demo Mode: ON";
-    setConnBadge("demo", "Demo Mode");
-    tickDemo();
-    demoInterval = setInterval(tickDemo, 2500);
-  }
-
-  function stopDemoMode() {
-    if (!demoActive) return;
-    demoActive = false;
-    clearInterval(demoInterval);
-    demoInterval = null;
     demoBtn.classList.remove("active");
     demoBtn.textContent = "Demo Mode: OFF";
   }
@@ -648,4 +643,4 @@
     }
   }, 3500);
 })();
-
+ 
