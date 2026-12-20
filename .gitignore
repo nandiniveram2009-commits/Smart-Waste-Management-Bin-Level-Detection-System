@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# PlatformIO / Arduino
+.pio/
+.vscode/
+build/
+
+# Node-RED / Docker volumes
+node-red/data/
+mosquitto/data/
+mosquitto/log/
+
+# Analytics outputs & secrets
+route.json
+*.csv
+.env
+secrets.h
+
+# OS
+.DS_Store
+Thumbs.db
