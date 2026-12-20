@@ -5,6 +5,7 @@
   // --------------------------------------------------------------------------
   // State & Configuration
   // --------------------------------------------------------------------------
+  // CHANGE THIS: default bin coordinates (currently San Francisco). Put your campus/city here.
   const DEFAULT_COORDS = [
     [37.7749, -122.4194],
     [37.7768, -122.4162],
@@ -21,13 +22,17 @@
     "#a855f7", "#ec4899", "#06b6d4", "#f97316"
   ];
 
-  const bins = new Map(); // bin_id -> { data, online, history: [{t, level}], lastSeen, coords, alerted }
+  const ALERT_DEDUPE_MS = 15000; // ignore repeat alerts for the same bin within this window
+
+  const bins = new Map(); // bin_id -> { data, online, history, lastSeen, coords, alerted }
+  const cards = new Map(); // bin_id -> card DOM element (persistent, so CSS transitions work)
+  const lastAlertAt = new Map(); // bin_id -> timestamp of last alert shown
+  const markers = new Map();
   let mqttClient = null;
   let demoInterval = null;
   let demoActive = false;
   let soundEnabled = true;
   let map = null;
-  const markers = new Map();
   let chart = null;
 
   // DOM Elements
@@ -47,6 +52,29 @@
   const statAvg = document.getElementById("statAvg");
   const statNextFull = document.getElementById("statNextFull");
   const lastGlobalUpdate = document.getElementById("lastGlobalUpdate");
+
+  // --------------------------------------------------------------------------
+  // Helpers
+  // --------------------------------------------------------------------------
+  // Escape anything that came from MQTT before it goes into HTML (XSS protection)
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function show(value, suffix = "") {
+    return value === null || value === undefined || value === "" ? "--" : `${value}${suffix}`;
+  }
+
+  function statusFromLevel(level) {
+    if (level > 80) return "FULL";
+    if (level >= 50) return "HALF";
+    return "EMPTY";
+  }
 
   // --------------------------------------------------------------------------
   // Map Initialization (Leaflet)
@@ -83,18 +111,10 @@
         maintainAspectRatio: false,
         animation: false,
         scales: {
-          y: {
-            min: 0,
-            max: 100,
-            title: { display: true, text: "Fill %" }
-          },
-          x: {
-            ticks: { maxTicksLimit: 8 }
-          }
+          y: { min: 0, max: 100, title: { display: true, text: "Fill %" } },
+          x: { ticks: { maxTicksLimit: 8 } }
         },
-        plugins: {
-          legend: { position: "bottom" }
-        }
+        plugins: { legend: { position: "bottom" } }
       }
     });
   }
@@ -153,7 +173,7 @@
     const slope = (n * sumXY - sumX * sumY) / denom; // % per minute
     const currentLevel = ys[ys.length - 1];
     if (currentLevel >= 100) return 0;
-    if (slope <= 0.01) return null; // Not rising meaningfully
+    if (slope <= 0.01) return null; // not rising meaningfully
 
     return Math.max(0, (100 - currentLevel) / slope);
   }
@@ -189,13 +209,25 @@
     }
   }
 
+  // De-duplicated alert: dashboard-side threshold alert and the ESP32 "alert" topic
+  // can both fire for the same event, so only one alert per bin per window is shown.
   function pushAlert(binId, message) {
+    const now = Date.now();
+    if (now - (lastAlertAt.get(binId) || 0) < ALERT_DEDUPE_MS) return;
+    lastAlertAt.set(binId, now);
+
     const emptyEl = alertList.querySelector(".alert-empty");
     if (emptyEl) emptyEl.remove();
 
+    // Built with textContent (not innerHTML) so MQTT text can't inject HTML
     const li = document.createElement("li");
     li.className = "alert-item";
-    li.innerHTML = `<strong>${binId}</strong>: ${message}<time>${new Date().toLocaleTimeString()}</time>`;
+    const strong = document.createElement("strong");
+    strong.textContent = binId;
+    const text = document.createTextNode(`: ${message}`);
+    const time = document.createElement("time");
+    time.textContent = new Date().toLocaleTimeString();
+    li.append(strong, text, time);
     alertList.prepend(li);
 
     while (alertList.children.length > 25) {
@@ -212,11 +244,93 @@
   }
 
   // --------------------------------------------------------------------------
+  // Persistent Bin Cards (updated in place so the fill bar animates smoothly)
+  // --------------------------------------------------------------------------
+  function createCard(binId) {
+    const card = document.createElement("article");
+    card.className = "bin-card";
+    card.dataset.bin = binId;
+    card.innerHTML = `
+      <div class="bin-card-header">
+        <span class="bin-title" data-f="title"></span>
+        <span class="pill" data-f="pill"></span>
+      </div>
+      <div class="progress-row">
+        <div class="progress-track"><div class="progress-fill" data-f="fill"></div></div>
+        <span class="level-pct" data-f="pct"></span>
+      </div>
+      <div class="metrics-grid">
+        <div class="metric-box"><span>Status</span><strong data-f="status"></strong></div>
+        <div class="metric-box"><span>Distance</span><strong data-f="distance"></strong></div>
+        <div class="metric-box"><span>ETA Full</span><strong data-f="eta"></strong></div>
+        <div class="metric-box"><span>Temp</span><strong data-f="temp"></strong></div>
+        <div class="metric-box"><span>Humidity</span><strong data-f="hum"></strong></div>
+        <div class="metric-box"><span>Gas (MQ)</span><strong data-f="gas"></strong></div>
+      </div>
+      <div class="bin-footer">
+        <span data-f="power"></span>
+        <span data-f="seen"></span>
+      </div>
+    `;
+    card.querySelector('[data-f="title"]').textContent = binId;
+    return card;
+  }
+
+  function setField(card, field, text) {
+    card.querySelector(`[data-f="${field}"]`).textContent = text;
+  }
+
+  function updateCard(binId) {
+    const entry = bins.get(binId);
+    if (!entry) return;
+
+    let card = cards.get(binId);
+    if (!card) {
+      card = createCard(binId);
+      cards.set(binId, card);
+      // keep cards sorted by bin id (re-appending existing nodes just moves them)
+      Array.from(cards.keys())
+        .sort((a, b) => a.localeCompare(b))
+        .forEach((id) => binsGrid.appendChild(cards.get(id)));
+    }
+
+    const d = entry.data;
+    const level = Number(d.level ?? 0);
+    const status = d.status || statusFromLevel(level);
+    const eta = estimateMinutesToFull(entry.history);
+
+    card.className = `bin-card status-${status}`;
+
+    const pill = card.querySelector('[data-f="pill"]');
+    pill.className = `pill ${entry.online ? "pill-online" : "pill-offline"}`;
+    pill.textContent = entry.online ? "Online" : "Offline";
+
+    // Same element, new width -> CSS transition animates the bar
+    const fill = card.querySelector('[data-f="fill"]');
+    fill.className = `progress-fill ${getFillClass(level)}`;
+    fill.style.width = `${Math.min(100, Math.max(0, level)).toFixed(1)}%`;
+
+    setField(card, "pct", `${level.toFixed(0)}%`);
+    setField(card, "status", show(status));
+    setField(card, "distance", show(d.distance_cm, " cm"));
+    setField(card, "eta", formatEta(eta));
+    setField(card, "temp", show(d.temp, " °C"));
+    setField(card, "hum", show(d.hum, " %"));
+    setField(card, "gas", show(d.gas));
+    setField(card, "power", `🔋 ${show(d.battery, "%")} | 📶 ${show(d.rssi, " dBm")}`);
+    setField(card, "seen", `Seen: ${new Date(entry.lastSeen).toLocaleTimeString()}`);
+  }
+
+  // --------------------------------------------------------------------------
   // Telemetry Processing & Rendering
   // --------------------------------------------------------------------------
   function handleBinData(payload) {
-    const binId = payload.bin_id;
+    const binId = payload && payload.bin_id ? String(payload.bin_id) : "";
     if (!binId) return;
+
+    const level = Number(payload.level);
+    if (!Number.isFinite(level)) return; // ignore malformed readings
+    payload.level = level;
 
     const now = Date.now();
     const label = new Date(now).toLocaleTimeString([], {
@@ -233,8 +347,8 @@
         history: [],
         lastSeen: now,
         coords: [
-          payload.lat ?? DEFAULT_COORDS[idx][0],
-          payload.lon ?? DEFAULT_COORDS[idx][1]
+          typeof payload.lat === "number" ? payload.lat : DEFAULT_COORDS[idx][0],
+          typeof payload.lon === "number" ? payload.lon : DEFAULT_COORDS[idx][1]
         ],
         alerted: false
       });
@@ -253,24 +367,24 @@
       entry.coords = [payload.lat, payload.lon];
     }
 
-    entry.history.push({ tsMs: now, label, level: Number(payload.level) });
+    entry.history.push({ tsMs: now, label, level });
     if (entry.history.length > 60) entry.history.shift();
 
-    // Hysteresis client-side alert check (also listens to smartbin/+/alert)
-    if (!entry.alerted && payload.level > 80) {
+    // Threshold alert with hysteresis (re-arms below 75%)
+    if (!entry.alerted && level > 80) {
       entry.alerted = true;
-      pushAlert(binId, `Bin Full (${payload.level.toFixed(1)}%) — Schedule pickup!`);
-    } else if (entry.alerted && payload.level < 75) {
+      pushAlert(binId, `Bin Full (${level.toFixed(1)}%) — Schedule pickup!`);
+    } else if (entry.alerted && level < 75) {
       entry.alerted = false;
     }
 
-    renderAll();
+    renderAll(binId);
   }
 
   function handleBinStatus(binId, statusText) {
     if (!bins.has(binId)) return;
     bins.get(binId).online = statusText.trim().toLowerCase() === "online";
-    renderCards();
+    updateCard(binId);
   }
 
   function renderMap() {
@@ -278,10 +392,10 @@
       const level = Number(entry.data.level ?? 0);
       const color = getLevelColor(level);
       const popupHtml = `
-        <strong>${binId}</strong><br/>
-        Fill: <b>${level.toFixed(1)}%</b> (${entry.data.status})<br/>
-        Temp: ${entry.data.temp ?? "--"} °C | Hum: ${entry.data.hum ?? "--"} %<br/>
-        Battery: ${entry.data.battery ?? "--"}%
+        <strong>${escapeHtml(binId)}</strong><br/>
+        Fill: <b>${level.toFixed(1)}%</b> (${escapeHtml(entry.data.status || statusFromLevel(level))})<br/>
+        Temp: ${escapeHtml(show(entry.data.temp))} °C | Hum: ${escapeHtml(show(entry.data.hum))} %<br/>
+        Battery: ${escapeHtml(show(entry.data.battery))}%
       `;
 
       if (markers.has(binId)) {
@@ -330,57 +444,9 @@
     lastGlobalUpdate.textContent = `Updated ${new Date().toLocaleTimeString()}`;
   }
 
-  function renderCards() {
-    const sorted = Array.from(bins.entries()).sort((a, b) =>
-      a[0].localeCompare(b[0])
-    );
-
-    binsGrid.innerHTML = sorted
-      .map(([binId, entry]) => {
-        const d = entry.data;
-        const level = Number(d.level ?? 0);
-        const eta = estimateMinutesToFull(entry.history);
-        const fillClass = getFillClass(level);
-        const seenStr = new Date(entry.lastSeen).toLocaleTimeString();
-
-        return `
-          <article class="bin-card status-${d.status || "EMPTY"}">
-            <div class="bin-card-header">
-              <span class="bin-title">${binId}</span>
-              <span class="pill ${entry.online ? "pill-online" : "pill-offline"}">
-                ${entry.online ? "Online" : "Offline"}
-              </span>
-            </div>
-
-            <div class="progress-row">
-              <div class="progress-track">
-                <div class="progress-fill ${fillClass}" style="width: ${level.toFixed(1)}%"></div>
-              </div>
-              <span class="level-pct">${level.toFixed(0)}%</span>
-            </div>
-
-            <div class="metrics-grid">
-              <div class="metric-box"><span>Status</span><strong>${d.status ?? "--"}</strong></div>
-              <div class="metric-box"><span>Distance</span><strong>${d.distance_cm ?? "--"} cm</strong></div>
-              <div class="metric-box"><span>ETA Full</span><strong>${formatEta(eta)}</strong></div>
-              <div class="metric-box"><span>Temp</span><strong>${d.temp ?? "--"} °C</strong></div>
-              <div class="metric-box"><span>Humidity</span><strong>${d.hum ?? "--"} %</strong></div>
-              <div class="metric-box"><span>Gas (MQ)</span><strong>${d.gas ?? "--"}</strong></div>
-            </div>
-
-            <div class="bin-footer">
-              <span>🔋 ${d.battery ?? "--"}% | 📶 ${d.rssi ?? "--"} dBm</span>
-              <span>Seen: ${seenStr}</span>
-            </div>
-          </article>
-        `;
-      })
-      .join("");
-  }
-
-  function renderAll() {
+  function renderAll(binId) {
     renderStats();
-    renderCards();
+    if (binId) updateCard(binId);
     renderMap();
     updateChart();
   }
@@ -421,13 +487,16 @@
 
       if (kind === "data") {
         try {
-          handleBinData(JSON.parse(text));
+          // Firmware printing NaN/inf (e.g. failed DHT read) is invalid JSON -> turn into null
+          const clean = text.replace(/:\s*-?(nan|inf|infinity)\b/gi, ":null");
+          handleBinData(JSON.parse(clean));
         } catch (err) {
           console.error("Invalid JSON:", err);
         }
       } else if (kind === "status") {
         handleBinStatus(binId, text);
       } else if (kind === "alert") {
+        // pushAlert already de-duplicates against the dashboard's own threshold alert
         pushAlert(binId, text);
       }
     });
@@ -466,7 +535,6 @@
       }
       const level = Math.min(100, Math.max(0, b.level));
       const distanceCm = Number((30 * (1 - level / 100)).toFixed(2));
-      const status = level > 80 ? "FULL" : level >= 50 ? "HALF" : "EMPTY";
 
       handleBinData({
         bin_id: b.bin_id,
@@ -475,7 +543,7 @@
         temp: Number((22 + Math.random() * 6).toFixed(1)),
         hum: Number((48 + Math.random() * 15).toFixed(1)),
         gas: Math.round(210 + level * 2.5 + Math.random() * 25),
-        status,
+        status: statusFromLevel(level),
         battery: b.battery,
         rssi: -58 - Math.round(Math.random() * 18),
         lat: b.lat,
@@ -508,49 +576,6 @@
     demoBtn.textContent = "Demo Mode: OFF";
   }
 
-  // --------------------------------------------------------------------------
-  // Event Listeners & Boot
-  // --------------------------------------------------------------------------
-  connectBtn.addEventListener("click", () => {
-    stopDemoMode();
-    connectMqtt(wsUrlInput.value.trim());
-  });
-
-  demoBtn.addEventListener("click", () => {
-    if (demoActive) {
-      stopDemoMode();
-      setConnBadge("offline", "Disconnected");
-    } else {
-      startDemoMode();
-    }
-  });
-
-  soundBtn.addEventListener("click", () => {
-    soundEnabled = !soundEnabled;
-    soundBtn.textContent = soundEnabled ? "🔔" : "🔕";
-  });
-
-  themeBtn.addEventListener("click", () => {
-    const html = document.documentElement;
-    const isDark = html.getAttribute("data-theme") === "dark";
-    html.setAttribute("data-theme", isDark ? "light" : "dark");
-    themeBtn.textContent = isDark ? "🌙" : "☀️";
-  });
-
-  clearAlertsBtn.addEventListener("click", () => {
-    alertList.innerHTML = '<li class="alert-empty">No active alerts.</li>';
-  });
-
-  chartBinFilter.addEventListener("change", updateChart);
-
-  initMap();
-  initChart();
-  connectMqtt(wsUrlInput.value.trim());
-
-  // Auto-enable Demo Mode if broker cannot be reached within 3.5s
-  setTimeout(() => {
-    if ((!mqttClient || !mqttClient.connected) && bins.size === 0 && !demoActive) {
-      startDemoMode();
-    }
-  }, 3500);
-})();
+  // -------------------------------------
+      
+                
